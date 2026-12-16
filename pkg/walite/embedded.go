@@ -47,6 +47,7 @@ func newEmbeddedBackend(dataDir string, cfg Config) (*embeddedBackend, error) {
 
 	om, err := consumer.OpenOffsetManager(consumer.OffsetManagerConfig{
 		Directory:       filepath.Join(dataDir, "__consumer_offsets"),
+		SyncOnCommit:    cfg.SyncAlways,
 		MaxSegmentBytes: cfg.MaxSegmentBytes,
 		Cleaner: log.CleanerConfig{
 			MaxRetentionAge: cfg.MaxRetentionAge,

@@ -284,3 +284,36 @@ func TestSDK_NilRecordEncodingSafe(t *testing.T) {
 		t.Fatalf("expected 1 non-nil record, got %d", len(decodedResp.Records))
 	}
 }
+
+func TestSDK_EmbeddedSyncAlwaysPersistsOffsets(t *testing.T) {
+	dir := t.TempDir()
+	c, err := walite.Open(dir, walite.WithSyncAlways(true))
+	if err != nil {
+		t.Fatalf("Open failed: %v", err)
+	}
+	if _, _, err := c.Produce("events", 0, walite.Record{Value: []byte("e1")}); err != nil {
+		_ = c.Close()
+		t.Fatalf("Produce failed: %v", err)
+	}
+	if err := c.CommitOffset("grp-sync", "events", 0, 1, "checkpoint"); err != nil {
+		_ = c.Close()
+		t.Fatalf("CommitOffset failed: %v", err)
+	}
+	if err := c.Close(); err != nil {
+		t.Fatalf("Close failed: %v", err)
+	}
+
+	reopened, err := walite.Open(dir, walite.WithSyncAlways(true))
+	if err != nil {
+		t.Fatalf("reopen failed: %v", err)
+	}
+	defer func() { _ = reopened.Close() }()
+
+	got, err := reopened.GetOffset("grp-sync", "events", 0)
+	if err != nil {
+		t.Fatalf("GetOffset failed: %v", err)
+	}
+	if got != 1 {
+		t.Fatalf("expected persisted offset 1, got %d", got)
+	}
+}
