@@ -119,6 +119,8 @@ type backend interface {
 	commitOffset(groupID, topic string, partitionID uint32, offset uint64, metadata string) error
 	getOffset(groupID, topic string, partitionID uint32) (uint64, error)
 	ping() error
+	listTopics() ([]string, error)
+	listPartitions(topic string) ([]uint32, error)
 	close() error
 }
 
@@ -176,6 +178,16 @@ func (c *Client) GetOffset(groupID, topic string, partitionID uint32) (uint64, e
 // Ping verifies liveness of the underlying engine or server connection.
 func (c *Client) Ping() error {
 	return c.b.ping()
+}
+
+// ListTopics returns the sorted list of existing topic names.
+func (c *Client) ListTopics() ([]string, error) {
+	return c.b.listTopics()
+}
+
+// ListPartitions returns the sorted list of partition IDs for topic.
+func (c *Client) ListPartitions(topic string) ([]uint32, error) {
+	return c.b.listPartitions(topic)
 }
 
 // Close flushes and closes the client.

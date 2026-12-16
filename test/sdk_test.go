@@ -317,3 +317,121 @@ func TestSDK_EmbeddedSyncAlwaysPersistsOffsets(t *testing.T) {
 		t.Fatalf("expected persisted offset 1, got %d", got)
 	}
 }
+
+func TestSDK_ListTopicsAndPartitions(t *testing.T) {
+	t.Run("embedded", func(t *testing.T) {
+		dir := t.TempDir()
+		c, err := walite.Open(dir)
+		if err != nil {
+			t.Fatalf("Open failed: %v", err)
+		}
+
+		topics, err := c.ListTopics()
+		if err != nil {
+			_ = c.Close()
+			t.Fatalf("ListTopics empty failed: %v", err)
+		}
+		if len(topics) != 0 {
+			_ = c.Close()
+			t.Fatalf("expected 0 topics, got %v", topics)
+		}
+
+		if _, _, err := c.Produce("zeta", 2, walite.Record{Value: []byte("z2")}); err != nil {
+			_ = c.Close()
+			t.Fatalf("Produce zeta p2 failed: %v", err)
+		}
+		if _, _, err := c.Produce("alpha", 1, walite.Record{Value: []byte("a1")}); err != nil {
+			_ = c.Close()
+			t.Fatalf("Produce alpha p1 failed: %v", err)
+		}
+		if _, _, err := c.Produce("alpha", 0, walite.Record{Value: []byte("a0")}); err != nil {
+			_ = c.Close()
+			t.Fatalf("Produce alpha p0 failed: %v", err)
+		}
+		if err := c.Close(); err != nil {
+			t.Fatalf("Close failed: %v", err)
+		}
+
+		// Reopen to verify disk discovery before any in-memory access
+		reopened, err := walite.Open(dir)
+		if err != nil {
+			t.Fatalf("reopen failed: %v", err)
+		}
+		defer func() { _ = reopened.Close() }()
+
+		topics, err = reopened.ListTopics()
+		if err != nil {
+			t.Fatalf("ListTopics failed: %v", err)
+		}
+		if len(topics) != 2 || topics[0] != "alpha" || topics[1] != "zeta" {
+			t.Fatalf("expected [alpha zeta], got %v", topics)
+		}
+
+		parts, err := reopened.ListPartitions("alpha")
+		if err != nil {
+			t.Fatalf("ListPartitions failed: %v", err)
+		}
+		if len(parts) != 2 || parts[0] != 0 || parts[1] != 1 {
+			t.Fatalf("expected [0 1], got %v", parts)
+		}
+
+		if _, err := reopened.ListPartitions("missing"); !errors.Is(err, walite.ErrTopicNotFound) {
+			t.Fatalf("expected ErrTopicNotFound, got %v", err)
+		}
+		if _, err := reopened.ListPartitions("../bad"); !errors.Is(err, walite.ErrInvalidPayload) {
+			t.Fatalf("expected ErrInvalidPayload, got %v", err)
+		}
+	})
+
+	t.Run("network", func(t *testing.T) {
+		srv, err := server.NewServer(server.Config{
+			Addr:               "127.0.0.1:0",
+			DataDir:            t.TempDir(),
+			MaxSegmentBytes:    1024 * 1024,
+			IndexIntervalBytes: 1024,
+			FlushInterval:      50 * time.Millisecond,
+			ReadTimeout:        5 * time.Second,
+			WriteTimeout:       5 * time.Second,
+		})
+		if err != nil {
+			t.Fatalf("NewServer failed: %v", err)
+		}
+		if err := srv.Start(); err != nil {
+			t.Fatalf("Start failed: %v", err)
+		}
+		defer func() { _ = srv.Close() }()
+
+		c, err := walite.Dial(srv.Addr().String(), walite.WithTimeouts(2*time.Second, 5*time.Second, 5*time.Second))
+		if err != nil {
+			t.Fatalf("Dial failed: %v", err)
+		}
+		defer func() { _ = c.Close() }()
+
+		if _, _, err := c.Produce("models", 3, walite.Record{Value: []byte("m3")}); err != nil {
+			t.Fatalf("Produce models p3 failed: %v", err)
+		}
+		if _, _, err := c.Produce("jobs", 0, walite.Record{Value: []byte("j0")}); err != nil {
+			t.Fatalf("Produce jobs p0 failed: %v", err)
+		}
+
+		topics, err := c.ListTopics()
+		if err != nil {
+			t.Fatalf("ListTopics failed: %v", err)
+		}
+		if len(topics) != 2 || topics[0] != "jobs" || topics[1] != "models" {
+			t.Fatalf("expected [jobs models], got %v", topics)
+		}
+
+		parts, err := c.ListPartitions("models")
+		if err != nil {
+			t.Fatalf("ListPartitions failed: %v", err)
+		}
+		if len(parts) != 1 || parts[0] != 3 {
+			t.Fatalf("expected [3], got %v", parts)
+		}
+
+		if _, err := c.ListPartitions("missing"); !errors.Is(err, walite.ErrTopicNotFound) {
+			t.Fatalf("expected ErrTopicNotFound, got %v", err)
+		}
+	})
+}

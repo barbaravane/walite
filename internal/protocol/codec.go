@@ -39,10 +39,14 @@ const (
 	OpConsumeResp uint8 = 0x82
 	OpOffsetReq   uint8 = 0x03
 	OpOffsetResp  uint8 = 0x83
-	OpCommitReq   uint8 = 0x04
-	OpCommitResp  uint8 = 0x84
-	OpPingReq     uint8 = 0x05
-	OpPongResp    uint8 = 0x85
+	OpCommitReq         uint8 = 0x04
+	OpCommitResp        uint8 = 0x84
+	OpPingReq           uint8 = 0x05
+	OpPongResp          uint8 = 0x85
+	OpListTopicsReq     uint8 = 0x06
+	OpListTopicsResp    uint8 = 0x86
+	OpListPartitionsReq uint8 = 0x07
+	OpListPartitionsResp uint8 = 0x87
 )
 
 // Status codes

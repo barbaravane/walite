@@ -205,6 +205,38 @@ func (n *networkBackend) ping() error {
 	return err
 }
 
+func (n *networkBackend) listTopics() ([]string, error) {
+	payload := protocol.EncodeListTopicsReq(protocol.ListTopicsReq{})
+	frame, err := n.roundTrip(protocol.OpListTopicsReq, protocol.OpListTopicsResp, payload)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := protocol.DecodeListTopicsResp(frame.Payload)
+	if err != nil {
+		return nil, err
+	}
+	if err := statusToErr(resp.Status); err != nil {
+		return nil, err
+	}
+	return resp.Topics, nil
+}
+
+func (n *networkBackend) listPartitions(topic string) ([]uint32, error) {
+	payload := protocol.EncodeListPartitionsReq(protocol.ListPartitionsReq{Topic: topic})
+	frame, err := n.roundTrip(protocol.OpListPartitionsReq, protocol.OpListPartitionsResp, payload)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := protocol.DecodeListPartitionsResp(frame.Payload)
+	if err != nil {
+		return nil, err
+	}
+	if err := statusToErr(resp.Status); err != nil {
+		return nil, err
+	}
+	return resp.Partitions, nil
+}
+
 func (n *networkBackend) close() error {
 	n.mu.Lock()
 	defer n.mu.Unlock()

@@ -121,6 +121,37 @@ func TestMessageRoundTrips(t *testing.T) {
 			t.Fatalf("expected %q, got %q", pong.Echo, decPong.Echo)
 		}
 	})
+
+	t.Run("list topics/partitions", func(t *testing.T) {
+		ltReq, err := DecodeListTopicsReq(EncodeListTopicsReq(ListTopicsReq{}))
+		if err != nil || ltReq != (ListTopicsReq{}) {
+			t.Fatalf("DecodeListTopicsReq failed: %v", err)
+		}
+
+		ltResp := ListTopicsResp{Status: StatusOK, Topics: []string{"alpha", "beta"}}
+		decLTResp, err := DecodeListTopicsResp(EncodeListTopicsResp(ltResp))
+		if err != nil {
+			t.Fatalf("DecodeListTopicsResp failed: %v", err)
+		}
+		if decLTResp.Status != StatusOK || len(decLTResp.Topics) != 2 || decLTResp.Topics[0] != "alpha" || decLTResp.Topics[1] != "beta" {
+			t.Fatalf("unexpected ListTopicsResp: %+v", decLTResp)
+		}
+
+		lpReq := ListPartitionsReq{Topic: "alpha"}
+		decLPReq, err := DecodeListPartitionsReq(EncodeListPartitionsReq(lpReq))
+		if err != nil || decLPReq != lpReq {
+			t.Fatalf("DecodeListPartitionsReq failed: %v (%+v)", err, decLPReq)
+		}
+
+		lpResp := ListPartitionsResp{Status: StatusOK, Partitions: []uint32{0, 2, 5}}
+		decLPResp, err := DecodeListPartitionsResp(EncodeListPartitionsResp(lpResp))
+		if err != nil {
+			t.Fatalf("DecodeListPartitionsResp failed: %v", err)
+		}
+		if decLPResp.Status != StatusOK || len(decLPResp.Partitions) != 3 || decLPResp.Partitions[1] != 2 {
+			t.Fatalf("unexpected ListPartitionsResp: %+v", decLPResp)
+		}
+	})
 }
 
 func TestStringClampingAndMalformedPayloads(t *testing.T) {

@@ -31,6 +31,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -337,6 +338,10 @@ func (s *Server) handleConn(conn net.Conn) {
 			handleErr = s.handleOffsetCommit(conn, frame.Payload)
 		case protocol.OpPingReq:
 			handleErr = s.handlePing(conn, frame.Payload)
+		case protocol.OpListTopicsReq:
+			handleErr = s.handleListTopics(conn)
+		case protocol.OpListPartitionsReq:
+			handleErr = s.handleListPartitions(conn, frame.Payload)
 		default:
 			handleErr = s.writeResponse(conn, protocol.OpProduceResp, protocol.EncodeProduceResp(protocol.ProduceResp{
 				Status: protocol.StatusErrUnknown,
@@ -765,4 +770,65 @@ func (s *Server) handlePing(conn net.Conn, payload []byte) error {
 		Echo: req.Echo,
 	})
 	return s.writeResponse(conn, protocol.OpPongResp, resp)
+}
+
+func (s *Server) handleListTopics(conn net.Conn) error {
+	s.mu.RLock()
+	if s.closed {
+		s.mu.RUnlock()
+		return s.writeResponse(conn, protocol.OpListTopicsResp, protocol.EncodeListTopicsResp(protocol.ListTopicsResp{
+			Status: protocol.StatusErrServerClosed,
+		}))
+	}
+	topics := make([]string, 0, len(s.partitions))
+	for topic := range s.partitions {
+		topics = append(topics, topic)
+	}
+	s.mu.RUnlock()
+
+	sort.Strings(topics)
+	return s.writeResponse(conn, protocol.OpListTopicsResp, protocol.EncodeListTopicsResp(protocol.ListTopicsResp{
+		Status: protocol.StatusOK,
+		Topics: topics,
+	}))
+}
+
+func (s *Server) handleListPartitions(conn net.Conn, payload []byte) error {
+	req, err := protocol.DecodeListPartitionsReq(payload)
+	if err != nil {
+		return s.writeResponse(conn, protocol.OpListPartitionsResp, protocol.EncodeListPartitionsResp(protocol.ListPartitionsResp{
+			Status: protocol.StatusErrInvalidPayload,
+		}))
+	}
+	if err := validateTopic(req.Topic); err != nil {
+		return s.writeResponse(conn, protocol.OpListPartitionsResp, protocol.EncodeListPartitionsResp(protocol.ListPartitionsResp{
+			Status: protocol.StatusErrInvalidPayload,
+		}))
+	}
+
+	s.mu.RLock()
+	if s.closed {
+		s.mu.RUnlock()
+		return s.writeResponse(conn, protocol.OpListPartitionsResp, protocol.EncodeListPartitionsResp(protocol.ListPartitionsResp{
+			Status: protocol.StatusErrServerClosed,
+		}))
+	}
+	parts, ok := s.partitions[req.Topic]
+	if !ok {
+		s.mu.RUnlock()
+		return s.writeResponse(conn, protocol.OpListPartitionsResp, protocol.EncodeListPartitionsResp(protocol.ListPartitionsResp{
+			Status: protocol.StatusErrTopicNotFound,
+		}))
+	}
+	ids := make([]uint32, 0, len(parts))
+	for id := range parts {
+		ids = append(ids, id)
+	}
+	s.mu.RUnlock()
+
+	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+	return s.writeResponse(conn, protocol.OpListPartitionsResp, protocol.EncodeListPartitionsResp(protocol.ListPartitionsResp{
+		Status:     protocol.StatusOK,
+		Partitions: ids,
+	}))
 }

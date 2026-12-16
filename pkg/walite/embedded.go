@@ -21,6 +21,9 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -302,6 +305,81 @@ func (e *embeddedBackend) ping() error {
 		return ErrClosed
 	}
 	return nil
+}
+
+func (e *embeddedBackend) listTopics() ([]string, error) {
+	e.mu.RLock()
+	if e.closed {
+		e.mu.RUnlock()
+		return nil, ErrClosed
+	}
+	seen := make(map[string]struct{}, len(e.partitions))
+	for topic := range e.partitions {
+		seen[topic] = struct{}{}
+	}
+	e.mu.RUnlock()
+
+	topicsDir := filepath.Join(e.dataDir, "topics")
+	if entries, err := os.ReadDir(topicsDir); err == nil {
+		for _, entry := range entries {
+			if entry.IsDir() {
+				seen[entry.Name()] = struct{}{}
+			}
+		}
+	}
+
+	out := make([]string, 0, len(seen))
+	for topic := range seen {
+		out = append(out, topic)
+	}
+	sort.Strings(out)
+	return out, nil
+}
+
+func (e *embeddedBackend) listPartitions(topic string) ([]uint32, error) {
+	if err := validateTopicName(topic); err != nil {
+		return nil, err
+	}
+
+	e.mu.RLock()
+	if e.closed {
+		e.mu.RUnlock()
+		return nil, ErrClosed
+	}
+	seen := make(map[uint32]struct{})
+	if parts, ok := e.partitions[topic]; ok {
+		for id := range parts {
+			seen[id] = struct{}{}
+		}
+	}
+	e.mu.RUnlock()
+
+	topicDir := filepath.Join(e.dataDir, "topics", topic)
+	entries, err := os.ReadDir(topicDir)
+	if err != nil {
+		if len(seen) == 0 {
+			if os.IsNotExist(err) {
+				return nil, ErrTopicNotFound
+			}
+			return nil, err
+		}
+	} else {
+		for _, entry := range entries {
+			if !entry.IsDir() || !strings.HasPrefix(entry.Name(), "partition-") {
+				continue
+			}
+			if id, parseErr := strconv.ParseUint(strings.TrimPrefix(entry.Name(), "partition-"), 10, 32); parseErr == nil {
+				seen[uint32(id)] = struct{}{}
+			}
+		}
+	}
+
+	out := make([]uint32, 0, len(seen))
+	for id := range seen {
+		out = append(out, id)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
+	return out, nil
 }
 
 func (e *embeddedBackend) close() error {

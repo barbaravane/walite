@@ -99,6 +99,26 @@ type PongResp struct {
 	Echo []byte
 }
 
+// ListTopicsReq requests all known topic names.
+type ListTopicsReq struct{}
+
+// ListTopicsResp returns the sorted list of topics.
+type ListTopicsResp struct {
+	Status uint16
+	Topics []string
+}
+
+// ListPartitionsReq requests partition IDs for a topic.
+type ListPartitionsReq struct {
+	Topic string
+}
+
+// ListPartitionsResp returns the sorted partition IDs for a topic.
+type ListPartitionsResp struct {
+	Status     uint16
+	Partitions []uint32
+}
+
 // maxStringBytes defines the 16-bit ceiling (65,535 bytes) for wire-encoded string fields.
 const maxStringBytes = 65535
 
@@ -519,4 +539,117 @@ func EncodePongResp(resp PongResp) []byte {
 // DecodePongResp deserializes binary data into a PongResp.
 func DecodePongResp(data []byte) (PongResp, error) {
 	return PongResp{Echo: data}, nil
+}
+
+// EncodeListTopicsReq serializes a ListTopicsReq into a binary payload.
+func EncodeListTopicsReq(_ ListTopicsReq) []byte {
+	return nil
+}
+
+// DecodeListTopicsReq deserializes binary data into a ListTopicsReq.
+func DecodeListTopicsReq(_ []byte) (ListTopicsReq, error) {
+	return ListTopicsReq{}, nil
+}
+
+// EncodeListTopicsResp serializes a ListTopicsResp into a binary payload.
+func EncodeListTopicsResp(resp ListTopicsResp) []byte {
+	clamped := make([][]byte, len(resp.Topics))
+	totalLen := 2 + 4 // Status(2) + Count(4)
+	for i, t := range resp.Topics {
+		b := clampBytes([]byte(t))
+		clamped[i] = b
+		totalLen += 2 + len(b)
+	}
+
+	buf := make([]byte, totalLen)
+	binary.BigEndian.PutUint16(buf[0:2], resp.Status)
+	binary.BigEndian.PutUint32(buf[2:6], uint32(len(clamped)))
+	pos := 6
+	for _, b := range clamped {
+		binary.BigEndian.PutUint16(buf[pos:pos+2], uint16(len(b)))
+		pos += 2
+		copy(buf[pos:pos+len(b)], b)
+		pos += len(b)
+	}
+	return buf
+}
+
+// DecodeListTopicsResp deserializes binary data into a ListTopicsResp.
+func DecodeListTopicsResp(data []byte) (ListTopicsResp, error) {
+	if len(data) < 6 {
+		return ListTopicsResp{}, ErrMalformedPayload
+	}
+	status := binary.BigEndian.Uint16(data[0:2])
+	count := int(binary.BigEndian.Uint32(data[2:6]))
+	pos := 6
+	if count > (len(data)-pos)/2 {
+		return ListTopicsResp{}, ErrMalformedPayload
+	}
+	topics := make([]string, 0, count)
+	for i := 0; i < count; i++ {
+		if len(data) < pos+2 {
+			return ListTopicsResp{}, ErrMalformedPayload
+		}
+		tLen := int(binary.BigEndian.Uint16(data[pos : pos+2]))
+		pos += 2
+		if len(data) < pos+tLen {
+			return ListTopicsResp{}, ErrMalformedPayload
+		}
+		topics = append(topics, string(data[pos:pos+tLen]))
+		pos += tLen
+	}
+	return ListTopicsResp{Status: status, Topics: topics}, nil
+}
+
+// EncodeListPartitionsReq serializes a ListPartitionsReq into a binary payload.
+func EncodeListPartitionsReq(req ListPartitionsReq) []byte {
+	topicBytes := clampBytes([]byte(req.Topic))
+	buf := make([]byte, 2+len(topicBytes))
+	binary.BigEndian.PutUint16(buf[0:2], uint16(len(topicBytes)))
+	copy(buf[2:], topicBytes)
+	return buf
+}
+
+// DecodeListPartitionsReq deserializes binary data into a ListPartitionsReq.
+func DecodeListPartitionsReq(data []byte) (ListPartitionsReq, error) {
+	if len(data) < 2 {
+		return ListPartitionsReq{}, ErrMalformedPayload
+	}
+	tLen := int(binary.BigEndian.Uint16(data[0:2]))
+	if len(data) < 2+tLen {
+		return ListPartitionsReq{}, ErrMalformedPayload
+	}
+	return ListPartitionsReq{Topic: string(data[2 : 2+tLen])}, nil
+}
+
+// EncodeListPartitionsResp serializes a ListPartitionsResp into a binary payload.
+func EncodeListPartitionsResp(resp ListPartitionsResp) []byte {
+	buf := make([]byte, 6+len(resp.Partitions)*4)
+	binary.BigEndian.PutUint16(buf[0:2], resp.Status)
+	binary.BigEndian.PutUint32(buf[2:6], uint32(len(resp.Partitions)))
+	pos := 6
+	for _, p := range resp.Partitions {
+		binary.BigEndian.PutUint32(buf[pos:pos+4], p)
+		pos += 4
+	}
+	return buf
+}
+
+// DecodeListPartitionsResp deserializes binary data into a ListPartitionsResp.
+func DecodeListPartitionsResp(data []byte) (ListPartitionsResp, error) {
+	if len(data) < 6 {
+		return ListPartitionsResp{}, ErrMalformedPayload
+	}
+	status := binary.BigEndian.Uint16(data[0:2])
+	count := int(binary.BigEndian.Uint32(data[2:6]))
+	pos := 6
+	if count > (len(data)-pos)/4 {
+		return ListPartitionsResp{}, ErrMalformedPayload
+	}
+	parts := make([]uint32, 0, count)
+	for i := 0; i < count; i++ {
+		parts = append(parts, binary.BigEndian.Uint32(data[pos:pos+4]))
+		pos += 4
+	}
+	return ListPartitionsResp{Status: status, Partitions: parts}, nil
 }
