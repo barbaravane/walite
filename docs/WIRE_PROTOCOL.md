@@ -21,7 +21,10 @@ All network frames transmitted over TCP in `walited` adhere to length-prefixed b
 - `0x02`: `CONSUME_REQ` / `0x82`: `CONSUME_RESP`
 - `0x03`: `OFFSET_REQ`  / `0x83`: `OFFSET_RESP`
 - `0x04`: `COMMIT_REQ`  / `0x84`: `COMMIT_RESP`
-- `0x05`: `PING_REQ`    / `0x85`: `PONG_RESP`
+- `0x05`: `PING_REQ`             / `0x85`: `PONG_RESP`
+- `0x06`: `LIST_TOPICS_REQ`      / `0x86`: `LIST_TOPICS_RESP`
+- `0x07`: `LIST_PARTITIONS_REQ`  / `0x87`: `LIST_PARTITIONS_RESP`
+- `0x08`: `PARTITION_BOUNDS_REQ` / `0x88`: `PARTITION_BOUNDS_RESP`
 
 ## 3. Status Codes (`uint16`)
 - `0x0000`: `StatusOK`

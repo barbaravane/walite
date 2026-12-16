@@ -90,4 +90,8 @@ func TestCLI_InspectVerifyAndBench(t *testing.T) {
 	if _, _, _, _, err := scanSegment(corruptPath); err == nil {
 		t.Fatalf("expected scanSegment to reject oversized header length, got nil")
 	}
+
+	if err := runTopics([]string{"-dir", dir}); err != nil {
+		t.Fatalf("runTopics failed: %v", err)
+	}
 }

@@ -6,10 +6,11 @@ package main
 
 /*
 Functions Manifest & Usage:
-- main(): Dispatches subcommands (inspect, verify, bench) and exits non-zero on failure.
+- main(): Dispatches subcommands (inspect, verify, bench, topics) and exits non-zero on failure.
 - runInspect(args []string) error: Scans a .log segment file and prints record count, offset range, and byte size.
 - runVerify(args []string) error: Verifies CRC32 checksums for a .log file or recursively across a data directory.
 - runBench(args []string) error: Runs a local embedded append/consume throughput and latency benchmark.
+- runTopics(args []string) error: Lists topics, partitions, and oldest..next offset bounds for a data dir or walited address.
 */
 
 import (
@@ -39,6 +40,8 @@ func main() {
 		err = runVerify(os.Args[2:])
 	case "bench":
 		err = runBench(os.Args[2:])
+	case "topics":
+		err = runTopics(os.Args[2:])
 	default:
 		printUsage()
 		os.Exit(1)
@@ -56,6 +59,7 @@ func printUsage() {
 	fmt.Fprintln(os.Stderr, "  inspect <segment.log>        Inspect segment metadata and record bounds")
 	fmt.Fprintln(os.Stderr, "  verify  <path>               Verify CRC32 checksums on a .log file or data directory")
 	fmt.Fprintln(os.Stderr, "  bench   [-n 10000] [-size 256] Run local append/consume throughput benchmark")
+	fmt.Fprintln(os.Stderr, "  topics  [-dir ./data | -addr host:port] List topics, partitions, and offset bounds")
 }
 
 func scanSegment(path string) (count uint64, minOff uint64, maxOff uint64, size int64, err error) {
@@ -189,5 +193,53 @@ func runBench(args []string) error {
 	rate := float64(*n) / elapsed.Seconds()
 	mbps := (float64(*n) * float64(*size)) / (1024 * 1024) / elapsed.Seconds()
 	fmt.Printf("Appended %d records (%d B each) in %v (%.0f rec/s, %.2f MB/s)\n", *n, *size, elapsed, rate, mbps)
+	return nil
+}
+
+func runTopics(args []string) error {
+	fs := flag.NewFlagSet("topics", flag.ContinueOnError)
+	dir := fs.String("dir", "./data", "walite data directory (embedded mode)")
+	addr := fs.String("addr", "", "walited TCP address (network mode, overrides -dir)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+
+	var (
+		c   *walite.Client
+		err error
+	)
+	if *addr != "" {
+		c, err = walite.Dial(*addr)
+	} else {
+		c, err = walite.Open(*dir)
+	}
+	if err != nil {
+		return err
+	}
+	defer c.Close()
+
+	topics, err := c.ListTopics()
+	if err != nil {
+		return err
+	}
+	if len(topics) == 0 {
+		fmt.Println("No topics found.")
+		return nil
+	}
+
+	for _, topic := range topics {
+		parts, err := c.ListPartitions(topic)
+		if err != nil {
+			return err
+		}
+		fmt.Printf("%s:\n", topic)
+		for _, p := range parts {
+			oldest, next, err := c.OffsetBounds(topic, p)
+			if err != nil {
+				return err
+			}
+			fmt.Printf("  partition-%d: offsets %d .. %d\n", p, oldest, next)
+		}
+	}
 	return nil
 }
