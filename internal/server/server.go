@@ -342,6 +342,8 @@ func (s *Server) handleConn(conn net.Conn) {
 			handleErr = s.handleListTopics(conn)
 		case protocol.OpListPartitionsReq:
 			handleErr = s.handleListPartitions(conn, frame.Payload)
+		case protocol.OpPartitionBoundsReq:
+			handleErr = s.handlePartitionBounds(conn, frame.Payload)
 		default:
 			handleErr = s.writeResponse(conn, protocol.OpProduceResp, protocol.EncodeProduceResp(protocol.ProduceResp{
 				Status: protocol.StatusErrUnknown,
@@ -830,5 +832,41 @@ func (s *Server) handleListPartitions(conn net.Conn, payload []byte) error {
 	return s.writeResponse(conn, protocol.OpListPartitionsResp, protocol.EncodeListPartitionsResp(protocol.ListPartitionsResp{
 		Status:     protocol.StatusOK,
 		Partitions: ids,
+	}))
+}
+
+func (s *Server) handlePartitionBounds(conn net.Conn, payload []byte) error {
+	req, err := protocol.DecodePartitionBoundsReq(payload)
+	if err != nil {
+		return s.writeResponse(conn, protocol.OpPartitionBoundsResp, protocol.EncodePartitionBoundsResp(protocol.PartitionBoundsResp{
+			Status: protocol.StatusErrInvalidPayload,
+		}))
+	}
+	if err := validateTopic(req.Topic); err != nil {
+		return s.writeResponse(conn, protocol.OpPartitionBoundsResp, protocol.EncodePartitionBoundsResp(protocol.PartitionBoundsResp{
+			Status: protocol.StatusErrInvalidPayload,
+		}))
+	}
+
+	part := s.getPartition(req.Topic, req.PartitionID)
+	if part == nil {
+		s.mu.RLock()
+		closed := s.closed
+		s.mu.RUnlock()
+		status := protocol.StatusErrPartitionNotFound
+		if closed {
+			status = protocol.StatusErrServerClosed
+		} else if !s.topicExists(req.Topic) {
+			status = protocol.StatusErrTopicNotFound
+		}
+		return s.writeResponse(conn, protocol.OpPartitionBoundsResp, protocol.EncodePartitionBoundsResp(protocol.PartitionBoundsResp{
+			Status: status,
+		}))
+	}
+
+	return s.writeResponse(conn, protocol.OpPartitionBoundsResp, protocol.EncodePartitionBoundsResp(protocol.PartitionBoundsResp{
+		Status:       protocol.StatusOK,
+		OldestOffset: part.OldestOffset(),
+		NextOffset:   part.NextOffset(),
 	}))
 }

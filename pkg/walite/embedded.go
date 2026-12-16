@@ -382,6 +382,14 @@ func (e *embeddedBackend) listPartitions(topic string) ([]uint32, error) {
 	return out, nil
 }
 
+func (e *embeddedBackend) offsetBounds(topic string, partitionID uint32) (uint64, uint64, error) {
+	part, err := e.getPartition(topic, partitionID)
+	if err != nil {
+		return 0, 0, err
+	}
+	return part.OldestOffset(), part.NextOffset(), nil
+}
+
 func (e *embeddedBackend) close() error {
 	e.mu.Lock()
 	if e.closed {

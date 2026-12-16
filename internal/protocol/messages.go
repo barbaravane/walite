@@ -119,6 +119,19 @@ type ListPartitionsResp struct {
 	Partitions []uint32
 }
 
+// PartitionBoundsReq queries oldest and next offsets for a partition.
+type PartitionBoundsReq struct {
+	Topic       string
+	PartitionID uint32
+}
+
+// PartitionBoundsResp returns oldest and next offsets for a partition.
+type PartitionBoundsResp struct {
+	Status       uint16
+	OldestOffset uint64
+	NextOffset   uint64
+}
+
 // maxStringBytes defines the 16-bit ceiling (65,535 bytes) for wire-encoded string fields.
 const maxStringBytes = 65535
 
@@ -652,4 +665,50 @@ func DecodeListPartitionsResp(data []byte) (ListPartitionsResp, error) {
 		pos += 4
 	}
 	return ListPartitionsResp{Status: status, Partitions: parts}, nil
+}
+
+// EncodePartitionBoundsReq serializes a PartitionBoundsReq into a binary payload.
+func EncodePartitionBoundsReq(req PartitionBoundsReq) []byte {
+	topicBytes := clampBytes([]byte(req.Topic))
+	buf := make([]byte, 2+len(topicBytes)+4)
+	binary.BigEndian.PutUint16(buf[0:2], uint16(len(topicBytes)))
+	copy(buf[2:2+len(topicBytes)], topicBytes)
+	binary.BigEndian.PutUint32(buf[2+len(topicBytes):], req.PartitionID)
+	return buf
+}
+
+// DecodePartitionBoundsReq deserializes binary data into a PartitionBoundsReq.
+func DecodePartitionBoundsReq(data []byte) (PartitionBoundsReq, error) {
+	if len(data) < 2 {
+		return PartitionBoundsReq{}, ErrMalformedPayload
+	}
+	tLen := int(binary.BigEndian.Uint16(data[0:2]))
+	if len(data) < 2+tLen+4 {
+		return PartitionBoundsReq{}, ErrMalformedPayload
+	}
+	return PartitionBoundsReq{
+		Topic:       string(data[2 : 2+tLen]),
+		PartitionID: binary.BigEndian.Uint32(data[2+tLen : 2+tLen+4]),
+	}, nil
+}
+
+// EncodePartitionBoundsResp serializes a PartitionBoundsResp into a binary payload.
+func EncodePartitionBoundsResp(resp PartitionBoundsResp) []byte {
+	buf := make([]byte, 18)
+	binary.BigEndian.PutUint16(buf[0:2], resp.Status)
+	binary.BigEndian.PutUint64(buf[2:10], resp.OldestOffset)
+	binary.BigEndian.PutUint64(buf[10:18], resp.NextOffset)
+	return buf
+}
+
+// DecodePartitionBoundsResp deserializes binary data into a PartitionBoundsResp.
+func DecodePartitionBoundsResp(data []byte) (PartitionBoundsResp, error) {
+	if len(data) < 18 {
+		return PartitionBoundsResp{}, ErrMalformedPayload
+	}
+	return PartitionBoundsResp{
+		Status:       binary.BigEndian.Uint16(data[0:2]),
+		OldestOffset: binary.BigEndian.Uint64(data[2:10]),
+		NextOffset:   binary.BigEndian.Uint64(data[10:18]),
+	}, nil
 }

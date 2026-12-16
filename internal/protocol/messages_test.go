@@ -151,6 +151,18 @@ func TestMessageRoundTrips(t *testing.T) {
 		if decLPResp.Status != StatusOK || len(decLPResp.Partitions) != 3 || decLPResp.Partitions[1] != 2 {
 			t.Fatalf("unexpected ListPartitionsResp: %+v", decLPResp)
 		}
+
+		pbReq := PartitionBoundsReq{Topic: "alpha", PartitionID: 2}
+		decPBReq, err := DecodePartitionBoundsReq(EncodePartitionBoundsReq(pbReq))
+		if err != nil || decPBReq != pbReq {
+			t.Fatalf("DecodePartitionBoundsReq failed: %v (%+v)", err, decPBReq)
+		}
+
+		pbResp := PartitionBoundsResp{Status: StatusOK, OldestOffset: 10, NextOffset: 25}
+		decPBResp, err := DecodePartitionBoundsResp(EncodePartitionBoundsResp(pbResp))
+		if err != nil || decPBResp != pbResp {
+			t.Fatalf("DecodePartitionBoundsResp failed: %v (%+v)", err, decPBResp)
+		}
 	})
 }
 

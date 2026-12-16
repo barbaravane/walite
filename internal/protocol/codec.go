@@ -43,10 +43,12 @@ const (
 	OpCommitResp        uint8 = 0x84
 	OpPingReq           uint8 = 0x05
 	OpPongResp          uint8 = 0x85
-	OpListTopicsReq     uint8 = 0x06
-	OpListTopicsResp    uint8 = 0x86
-	OpListPartitionsReq uint8 = 0x07
-	OpListPartitionsResp uint8 = 0x87
+	OpListTopicsReq         uint8 = 0x06
+	OpListTopicsResp        uint8 = 0x86
+	OpListPartitionsReq     uint8 = 0x07
+	OpListPartitionsResp    uint8 = 0x87
+	OpPartitionBoundsReq    uint8 = 0x08
+	OpPartitionBoundsResp   uint8 = 0x88
 )
 
 // Status codes

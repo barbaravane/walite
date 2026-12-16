@@ -46,6 +46,18 @@ type Record struct {
 	Value     []byte
 }
 
+// OffsetResetPolicy controls how ConsumeGroup recovers when a committed offset falls out of range.
+type OffsetResetPolicy uint8
+
+const (
+	// OffsetResetNone returns ErrOffsetOutOfRange without resetting the committed offset (default).
+	OffsetResetNone OffsetResetPolicy = iota
+	// OffsetResetEarliest resets the cursor to the partition's oldest available offset when out of range.
+	OffsetResetEarliest
+	// OffsetResetLatest resets the cursor to the partition's next (head) offset when out of range.
+	OffsetResetLatest
+)
+
 // Config holds configuration options for both embedded and network clients.
 type Config struct {
 	MaxSegmentBytes    uint64
@@ -58,6 +70,7 @@ type Config struct {
 	DialTimeout        time.Duration
 	ReadTimeout        time.Duration
 	WriteTimeout       time.Duration
+	OffsetReset        OffsetResetPolicy
 }
 
 // Option configures a Client.
@@ -113,6 +126,11 @@ func WithTimeouts(dial, read, write time.Duration) Option {
 	}
 }
 
+// WithOffsetReset sets the consumer group offset recovery policy when a committed offset falls out of range.
+func WithOffsetReset(policy OffsetResetPolicy) Option {
+	return func(c *Config) { c.OffsetReset = policy }
+}
+
 type backend interface {
 	produce(topic string, partitionID uint32, records []Record) (uint64, uint32, error)
 	consume(topic string, partitionID uint32, offset uint64, maxBytes uint32) ([]Record, error)
@@ -121,12 +139,14 @@ type backend interface {
 	ping() error
 	listTopics() ([]string, error)
 	listPartitions(topic string) ([]uint32, error)
+	offsetBounds(topic string, partitionID uint32) (uint64, uint64, error)
 	close() error
 }
 
 // Client is the public walite client supporting both embedded and network modes.
 type Client struct {
-	b backend
+	b           backend
+	offsetReset OffsetResetPolicy
 }
 
 // Open initializes an embedded local walite engine rooted at dataDir.
@@ -139,7 +159,7 @@ func Open(dataDir string, opts ...Option) (*Client, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Client{b: b}, nil
+	return &Client{b: b, offsetReset: cfg.OffsetReset}, nil
 }
 
 // Dial connects to a remote walited TCP server at addr.
@@ -152,7 +172,7 @@ func Dial(addr string, opts ...Option) (*Client, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Client{b: b}, nil
+	return &Client{b: b, offsetReset: cfg.OffsetReset}, nil
 }
 
 // Produce appends one or more records to the specified topic and partition.
@@ -190,6 +210,11 @@ func (c *Client) ListPartitions(topic string) ([]uint32, error) {
 	return c.b.listPartitions(topic)
 }
 
+// OffsetBounds returns the oldest retained offset and next write offset for a partition.
+func (c *Client) OffsetBounds(topic string, partitionID uint32) (oldest uint64, next uint64, err error) {
+	return c.b.offsetBounds(topic, partitionID)
+}
+
 // Close flushes and closes the client.
 func (c *Client) Close() error {
 	return c.b.close()
@@ -208,7 +233,30 @@ func (c *Client) ConsumeGroup(groupID, topic string, partitionID uint32, maxByte
 
 	recs, err := c.Consume(topic, partitionID, startOffset, maxBytes)
 	if err != nil {
-		return nil, err
+		if !errors.Is(err, ErrOffsetOutOfRange) || c.offsetReset == OffsetResetNone {
+			return nil, err
+		}
+		oldest, next, boundsErr := c.OffsetBounds(topic, partitionID)
+		if boundsErr != nil {
+			return nil, boundsErr
+		}
+		switch c.offsetReset {
+		case OffsetResetEarliest:
+			if startOffset >= oldest {
+				return nil, err
+			}
+			recs, err = c.Consume(topic, partitionID, oldest, maxBytes)
+			if err != nil {
+				return nil, err
+			}
+		case OffsetResetLatest:
+			if err := c.CommitOffset(groupID, topic, partitionID, next, ""); err != nil {
+				return nil, err
+			}
+			return nil, nil
+		default:
+			return nil, err
+		}
 	}
 	if len(recs) > 0 {
 		nextOffset := recs[len(recs)-1].Offset + 1

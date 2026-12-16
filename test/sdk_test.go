@@ -435,3 +435,159 @@ func TestSDK_ListTopicsAndPartitions(t *testing.T) {
 		}
 	})
 }
+
+func TestSDK_ConsumeGroupOffsetReset(t *testing.T) {
+	t.Run("embedded earliest and latest on out-of-range offset", func(t *testing.T) {
+		dir := t.TempDir()
+		// Small segment size + tight byte retention so old segments are reclaimed
+		c, err := walite.Open(
+			dir,
+			walite.WithMaxSegmentBytes(256),
+			walite.WithRetention(0, 512, 20*time.Millisecond),
+		)
+		if err != nil {
+			t.Fatalf("Open failed: %v", err)
+		}
+
+		payload := bytes.Repeat([]byte("x"), 100)
+		for i := 0; i < 12; i++ {
+			if _, _, err := c.Produce("logs", 0, walite.Record{Value: payload}); err != nil {
+				_ = c.Close()
+				t.Fatalf("Produce %d failed: %v", i, err)
+			}
+		}
+
+		// Wait briefly for background cleaner to advance OldestOffset > 0
+		deadline := time.Now().Add(2 * time.Second)
+		var oldest, next uint64
+		for time.Now().Before(deadline) {
+			oldest, next, err = c.OffsetBounds("logs", 0)
+			if err != nil {
+				_ = c.Close()
+				t.Fatalf("OffsetBounds failed: %v", err)
+			}
+			if oldest > 0 {
+				break
+			}
+			time.Sleep(25 * time.Millisecond)
+		}
+		if oldest == 0 {
+			_ = c.Close()
+			t.Fatalf("expected cleaner to advance OldestOffset > 0 (next=%d)", next)
+		}
+
+		// Commit stale offset 0 behind oldest
+		if err := c.CommitOffset("grp-stale", "logs", 0, 0, "stale"); err != nil {
+			_ = c.Close()
+			t.Fatalf("CommitOffset failed: %v", err)
+		}
+
+		// Default OffsetResetNone still returns ErrOffsetOutOfRange
+		if _, err := c.ConsumeGroup("grp-stale", "logs", 0, 4096); !errors.Is(err, walite.ErrOffsetOutOfRange) {
+			_ = c.Close()
+			t.Fatalf("expected ErrOffsetOutOfRange with OffsetResetNone, got %v", err)
+		}
+		_ = c.Close()
+
+		// Reopen with OffsetResetEarliest: should jump to oldest and return retained records
+		cEarliest, err := walite.Open(dir, walite.WithOffsetReset(walite.OffsetResetEarliest))
+		if err != nil {
+			t.Fatalf("Open earliest failed: %v", err)
+		}
+		recs, err := cEarliest.ConsumeGroup("grp-stale", "logs", 0, 4096)
+		if err != nil {
+			_ = cEarliest.Close()
+			t.Fatalf("ConsumeGroup earliest failed: %v", err)
+		}
+		if len(recs) == 0 || recs[0].Offset != oldest {
+			_ = cEarliest.Close()
+			t.Fatalf("expected records starting at oldest=%d, got %+v", oldest, recs)
+		}
+		_ = cEarliest.Close()
+
+		// Reopen with OffsetResetLatest and stale offset 0 on another group: should jump to next
+		cLatest, err := walite.Open(dir, walite.WithOffsetReset(walite.OffsetResetLatest))
+		if err != nil {
+			t.Fatalf("Open latest failed: %v", err)
+		}
+		defer func() { _ = cLatest.Close() }()
+
+		if err := cLatest.CommitOffset("grp-latest", "logs", 0, 0, "stale"); err != nil {
+			t.Fatalf("CommitOffset grp-latest failed: %v", err)
+		}
+		recs, err = cLatest.ConsumeGroup("grp-latest", "logs", 0, 4096)
+		if err != nil {
+			t.Fatalf("ConsumeGroup latest failed: %v", err)
+		}
+		if len(recs) != 0 {
+			t.Fatalf("expected 0 records on OffsetResetLatest, got %d", len(recs))
+		}
+		committed, err := cLatest.GetOffset("grp-latest", "logs", 0)
+		if err != nil {
+			t.Fatalf("GetOffset grp-latest failed: %v", err)
+		}
+		if committed != next {
+			t.Fatalf("expected committed offset=%d, got %d", next, committed)
+		}
+	})
+
+	t.Run("network OffsetBounds and OffsetResetLatest", func(t *testing.T) {
+		srv, err := server.NewServer(server.Config{
+			Addr:               "127.0.0.1:0",
+			DataDir:            t.TempDir(),
+			MaxSegmentBytes:    1024 * 1024,
+			IndexIntervalBytes: 1024,
+			FlushInterval:      50 * time.Millisecond,
+			ReadTimeout:        5 * time.Second,
+			WriteTimeout:       5 * time.Second,
+		})
+		if err != nil {
+			t.Fatalf("NewServer failed: %v", err)
+		}
+		if err := srv.Start(); err != nil {
+			t.Fatalf("Start failed: %v", err)
+		}
+		defer func() { _ = srv.Close() }()
+
+		c, err := walite.Dial(
+			srv.Addr().String(),
+			walite.WithTimeouts(2*time.Second, 5*time.Second, 5*time.Second),
+			walite.WithOffsetReset(walite.OffsetResetLatest),
+		)
+		if err != nil {
+			t.Fatalf("Dial failed: %v", err)
+		}
+		defer func() { _ = c.Close() }()
+
+		if _, _, err := c.Produce("stream", 0, walite.Record{Value: []byte("a")}, walite.Record{Value: []byte("b")}); err != nil {
+			t.Fatalf("Produce failed: %v", err)
+		}
+
+		oldest, next, err := c.OffsetBounds("stream", 0)
+		if err != nil {
+			t.Fatalf("OffsetBounds failed: %v", err)
+		}
+		if oldest != 0 || next != 2 {
+			t.Fatalf("expected bounds (0, 2), got (%d, %d)", oldest, next)
+		}
+
+		// Commit offset past head to trigger ErrOffsetOutOfRange -> OffsetResetLatest
+		if err := c.CommitOffset("grp-net", "stream", 0, 99, ""); err != nil {
+			t.Fatalf("CommitOffset failed: %v", err)
+		}
+		recs, err := c.ConsumeGroup("grp-net", "stream", 0, 4096)
+		if err != nil {
+			t.Fatalf("ConsumeGroup failed: %v", err)
+		}
+		if len(recs) != 0 {
+			t.Fatalf("expected 0 records, got %d", len(recs))
+		}
+		got, err := c.GetOffset("grp-net", "stream", 0)
+		if err != nil {
+			t.Fatalf("GetOffset failed: %v", err)
+		}
+		if got != 2 {
+			t.Fatalf("expected reset offset 2, got %d", got)
+		}
+	})
+}

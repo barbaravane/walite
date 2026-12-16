@@ -237,6 +237,25 @@ func (n *networkBackend) listPartitions(topic string) ([]uint32, error) {
 	return resp.Partitions, nil
 }
 
+func (n *networkBackend) offsetBounds(topic string, partitionID uint32) (uint64, uint64, error) {
+	payload := protocol.EncodePartitionBoundsReq(protocol.PartitionBoundsReq{
+		Topic:       topic,
+		PartitionID: partitionID,
+	})
+	frame, err := n.roundTrip(protocol.OpPartitionBoundsReq, protocol.OpPartitionBoundsResp, payload)
+	if err != nil {
+		return 0, 0, err
+	}
+	resp, err := protocol.DecodePartitionBoundsResp(frame.Payload)
+	if err != nil {
+		return 0, 0, err
+	}
+	if err := statusToErr(resp.Status); err != nil {
+		return 0, 0, err
+	}
+	return resp.OldestOffset, resp.NextOffset, nil
+}
+
 func (n *networkBackend) close() error {
 	n.mu.Lock()
 	defer n.mu.Unlock()
